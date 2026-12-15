@@ -176,11 +176,13 @@ object ModsDialogHelper {
 
   fun buildModBasicStatus(status: Table, stat: Int) {
     ModStat.apply {
-      if (stat.isValid()) {
-        buildStatus(status, Icon.okSmall, Core.bundle["dialog.mods.modStatCorrect"], Pal.heal)
-      }
-      else {
-        buildStatus(status, Icon.cancelSmall, Core.bundle["dialog.mods.modStatError"], Color.crimson)
+      when {
+        stat.isValid() && stat.isEnabled() ->
+          buildStatus(status, Icon.okSmall, Core.bundle["dialog.mods.modStatCorrect"], Pal.heal)
+        stat.isValid() ->
+          buildStatus(status, Icon.cancelSmall, Core.bundle["dialog.mods.modDisabled"], Color.crimson)
+        else ->
+          buildStatus(status, Icon.cancelSmall, Core.bundle["dialog.mods.modStatError"], Color.crimson)
       }
     }
   }

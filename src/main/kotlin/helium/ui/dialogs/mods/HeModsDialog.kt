@@ -69,9 +69,25 @@ class HeModsDialog: AttachableDialog(
   private lateinit var enabledMods: Table
 
   private var searchStr = ""
+  private var lastWidth = -1
+  private var lastPortrait = false
 
   init {
-    resizedShown(::rebuild)
+    shown {
+      lastWidth = Core.graphics.width
+      lastPortrait = Core.graphics.isPortrait
+      rebuild()
+    }
+    // 键盘只改变高度时不重建整页；宽度或方向变化才重建。
+    resized {
+      val width = Core.graphics.width
+      val portrait = Core.graphics.isPortrait
+      if (width != lastWidth || portrait != lastPortrait) {
+        lastWidth = width
+        lastPortrait = portrait
+        rebuild()
+      }
+    }
 
     fill { over ->
       resizedShown {
