@@ -7,8 +7,7 @@ import arc.graphics.Texture
 import arc.graphics.g2d.TextureRegion
 import arc.scene.style.Drawable
 import arc.scene.style.TextureRegionDrawable
-import arc.struct.OrderedMap
-import arc.util.Http
+import helium.net.Http
 import arc.util.Log
 import arc.util.io.Streams.OptimizedByteArrayOutputStream
 import kotlinx.coroutines.*
@@ -31,66 +30,40 @@ object Downloader {
     SupervisorJob() + Dispatchers.IO + CoroutineName("helium-downloader")
   )
 
-  private val urlReplacers = OrderedMap<String, String>()
-
-  @Volatile
-  private var mirrors: List<Pair<String, String>> = emptyList()
-
-  private fun rebuildMirrors() {
-    synchronized(urlReplacers) {
-      mirrors = urlReplacers.entries().map { it.key to it.value }
-    }
-  }
-
-  fun setMirror(source: String, to: String) {
-    urlReplacers.put(source, to)
-    rebuildMirrors()
-  }
-
-  fun removeMirror(source: String) {
-    urlReplacers.remove(source)
-    rebuildMirrors()
-  }
-
-  fun clearMirrors() {
-    urlReplacers.clear()
-    rebuildMirrors()
-  }
-
-  private fun mirrored(url: String): String {
-    var result = url
-
-    for ((from, to) in mirrors) {
-      if (from.isNotEmpty() && result.startsWith(from)) result = result.replaceFirst(from.toRegex(), to)
-    }
-
-    return result
-  }
-
-  private suspend fun <T> request(url: String, maxRetry: Int, handler: (Http.HttpResponse) -> T): T {
-    val realUrl = mirrored(url)
-
+  /**统一的重试外壳：只重试可恢复错误，Http 层穷尽路线后不再整轮重跑*/
+  private suspend fun <T> withRetry(url: String, maxRetry: Int, block: suspend () -> T): T {
     for (attempt in 0..maxRetry) {
       currentCoroutineContext().ensureActive()
 
       try {
-        return getRequest(realUrl, handler)
+        return block()
       } catch (e: CancellationException) {
         throw e
       } catch (e: InterruptedException) {
         throw e
       } catch (e: Throwable) {
-        if (attempt >= maxRetry || e.isPermanentHttpError()) throw e
+        // Http 层已经遍历完全部镜像候选（或状态码本身是永久错误）时，外层不再重试：
+        // 否则 5 轮 × 12 条路线 = 60 次请求、每次最长 30s，代理下会卡死好几分钟。
+        if (attempt >= maxRetry || e.isPermanentHttpError() || e.isExhausted()) throw e
 
         delay((RETRY_DELAY_MS*(attempt + 1)).milliseconds)
       }
     }
 
-    throw IllegalStateException("download failed: $realUrl")
+    throw IllegalStateException("download failed: $url")
   }
 
+  private suspend fun <T> request(url: String, maxRetry: Int, handler: (Http.HttpResponse) -> T): T =
+    withRetry(url, maxRetry) { getRequest(url, handler) }
+
   private fun Throwable.isPermanentHttpError(): Boolean =
-    this is Http.HttpStatusException && status.code in 400..499 && status.code != 408 && status.code != 429
+    (this is Http.HttpStatusException && status.code in 400..499 &&
+      status.code != 408 && status.code != 429) ||
+      this is Http.AllRoutesFailedException
+
+  /**Http 层已遍历完全部候选路线的 HTTP 错误，外层不再重跑整轮*/
+  private fun Throwable.isExhausted(): Boolean =
+    this is Http.HttpStatusException && exhaustedRoutes
 
   private suspend fun <T> getRequest(url: String, handler: (Http.HttpResponse) -> T): T = withContext(Dispatchers.IO) {
     var result: T? = null
@@ -104,7 +77,8 @@ object Downloader {
   }
 
   private fun copyBody(res: Http.HttpResponse, out: OutputStream, progressBack: Cons<Float>?, job: Job?) {
-    val input = res.resultAsStream ?: return
+    // 2xx 却没有响应流说明连接被代理/对端中断；不能当成功静默返回，否则会落一个空文件
+    val input = res.getResultAsStream() ?: throw java.io.IOException("empty response body (status ${res.status.code})")
     val total = res.contentLength
     val buffer = ByteArray(BUFFER_SIZE)
 
@@ -118,7 +92,13 @@ object Downloader {
 
       out.write(buffer, 0, read)
       curr += read
-      progressBack?.get(curr.toFloat()/total)
+      if (total > 0) progressBack?.get(curr.toFloat()/total)
+    }
+
+    // Content-Length 已知时，字节数对不上说明连接被中途掐断；抛错让上层重试，
+    // 不要把一个残缺文件当成功交出去。
+    if (total > 0 && curr != total) {
+      throw java.io.IOException("download truncated: $curr/$total bytes")
     }
   }
 
@@ -145,7 +125,9 @@ object Downloader {
     val job = currentCoroutineContext()[Job]
 
     stream.use { out ->
-      request(url, maxRetry) { res ->
+      // 流式接口无法回滚已经写出的字节；重试会把第二遍内容追加到后面。
+      // 这里只尝试一次，避免生成重复/损坏的数据（maxRetry 保留为兼容签名）。
+      request(url, 0) { res ->
         copyBody(res, out, progressBack, job)
       }
     }
@@ -154,14 +136,24 @@ object Downloader {
   suspend fun getString(
     url: String,
     maxRetry: Int = MAX_RETRY,
-  ): String = request(url, maxRetry) { it.resultAsString }
+  ): String = request(url, maxRetry) { it.getResultAsString() }
 
   suspend fun downloadToFile(
     url: String,
     file: Fi,
     progressBack: Cons<Float>? = null,
     maxRetry: Int = MAX_RETRY,
-  ): Unit = downloadToStream(url, file.write(), progressBack, maxRetry)
+  ) {
+    val job = currentCoroutineContext()[Job]
+
+    // 每次重试都重新截断并打开文件：直接复用同一个流的话，
+    // 中途失败后重试会把第二遍字节追加到残缺内容后面，得到损坏的文件。
+    withRetry(url, maxRetry) {
+      getRequest(url) { res ->
+        file.write(false).use { out -> copyBody(res, out, progressBack, job) }
+      }
+    }
+  }
 
   suspend fun downloadImg(
     url: String,
