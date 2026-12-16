@@ -152,7 +152,7 @@ class HeModsDialog: AttachableDialog(
     }
   }
 
-  private fun betaKey(mod: Mods.LoadedMod): String = "heui-beta-${mod.name}"
+  private fun betaKey(mod: Mods.LoadedMod): String = "helium-beta-${mod.name}"
 
   private fun isBeta(mod: Mods.LoadedMod): Boolean = He.global.getBool(betaKey(mod), false)
 

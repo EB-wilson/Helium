@@ -30,6 +30,40 @@ object Downloader {
     SupervisorJob() + Dispatchers.IO + CoroutineName("helium-downloader")
   )
 
+  // 保留上游公开镜像 API 的兼容层；新的路由池仍由 helium.net.Http 管理。
+  private val legacyMirrors = LinkedHashMap<String, String>()
+  @Volatile
+  private var legacyMirrorList: List<Pair<String, String>> = emptyList()
+
+  fun setMirror(source: String, to: String) {
+    synchronized(legacyMirrors) {
+      legacyMirrors[source] = to
+      legacyMirrorList = legacyMirrors.entries.map { it.key to it.value }
+    }
+  }
+
+  fun removeMirror(source: String) {
+    synchronized(legacyMirrors) {
+      legacyMirrors.remove(source)
+      legacyMirrorList = legacyMirrors.entries.map { it.key to it.value }
+    }
+  }
+
+  fun clearMirrors() {
+    synchronized(legacyMirrors) {
+      legacyMirrors.clear()
+      legacyMirrorList = emptyList()
+    }
+  }
+
+  private fun mirrored(url: String): String {
+    var result = url
+    for ((from, to) in legacyMirrorList) {
+      if (from.isNotEmpty() && result.startsWith(from)) result = result.replaceFirst(from.toRegex(), to)
+    }
+    return result
+  }
+
   /**统一的重试外壳：只重试可恢复错误，Http 层穷尽路线后不再整轮重跑*/
   private suspend fun <T> withRetry(url: String, maxRetry: Int, block: suspend () -> T): T {
     for (attempt in 0..maxRetry) {
@@ -69,7 +103,8 @@ object Downloader {
     var result: T? = null
     var failure: Throwable? = null
 
-    Http.get(url).error { failure = it }.block { result = handler(it) }
+    val realUrl = mirrored(url)
+    Http.get(realUrl).error { failure = it }.block { result = handler(it) }
 
     failure?.let { throw it }
 

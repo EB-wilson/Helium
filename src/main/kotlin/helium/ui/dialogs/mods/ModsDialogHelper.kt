@@ -174,7 +174,11 @@ object ModsDialogHelper {
     }
   }
 
-  fun buildModBasicStatus(status: Table, stat: Int, extra: (Table.() -> Unit)? = null) {
+  fun buildModBasicStatus(status: Table, stat: Int) {
+    buildModBasicStatus(status, stat, null)
+  }
+
+  fun buildModBasicStatus(status: Table, stat: Int, extra: (Table.() -> Unit)?) {
     ModStat.apply {
       val valid = stat.isValid()
       val enabled = stat.isEnabled()
@@ -310,7 +314,7 @@ object ModsDialogHelper {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        Log.err("[heui] 获取内测 release 失败: @", e.toString())
+        Log.err("[helium] 获取内测 release 失败: @", e.toString())
         null
       }
       withContext(Dispatchers.Post) { callback.get(result) }

@@ -324,7 +324,7 @@ class NetworkDialog(private val onChanged: () -> Unit = {}) : BaseDialog(Core.bu
     private val COLOR_DOWNLOAD = Color.valueOf("ffd34d")
     private val COLOR_DETECT = Color.valueOf("ffd34d")
     private val COLUMN_GAP = Color.valueOf("0e0e0e")
-    private const val KEY_BUILTIN_OPEN = "heui-http-builtin-open"
-    private const val KEY_CUSTOM_OPEN = "heui-http-custom-open"
+    private const val KEY_BUILTIN_OPEN = "helium-http-builtin-open"
+    private const val KEY_CUSTOM_OPEN = "helium-http-custom-open"
   }
 }

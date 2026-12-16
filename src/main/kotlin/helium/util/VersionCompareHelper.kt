@@ -28,17 +28,28 @@ object VersionCompareHelper {
    * its prerelease label B20.7 is the same build (20.0.7), not 20.7.0.
    */
   fun compareReleaseVersion(aVer: String, bVer: String): Int {
+    val a = aVer.trim().removePrefix("v").removePrefix("V")
+    val b = bVer.trim().removePrefix("v").removePrefix("V")
+    return if (isNeonReleaseLabel(a) || isNeonReleaseLabel(b)) compareNeonRelease(a, b)
+    else tryCompareVersion(aVer, bVer)
+  }
+
+  /**Neon's mod version is a 5+ digit numeric code, or a prerelease label like B20.7.*/
+  private fun isNeonReleaseLabel(value: String): Boolean =
+    (value.length >= 5 && value.all { it.isDigit() }) ||
+      Regex("^[Bb]\\d+\\.\\d+$").matches(value)
+
+  private fun compareNeonRelease(aVer: String, bVer: String): Int {
     fun parts(value: String): List<Long> {
-      val clean = value.trim().removePrefix("v").removePrefix("V")
-      if (clean.isNotEmpty() && clean.all { it.isDigit() } && clean.length >= 5) {
-        clean.toLongOrNull()?.let { n ->
+      if (value.isNotEmpty() && value.all { it.isDigit() } && value.length >= 5) {
+        value.toLongOrNull()?.let { n ->
           return listOf(n / 10000, (n / 100) % 100, n % 100)
         }
       }
-      Regex("^[Bb](\\d+)\\.(\\d+)$").matchEntire(clean)?.let { m ->
+      Regex("^[Bb](\\d+)\\.(\\d+)$").matchEntire(value)?.let { m ->
         return listOf(m.groupValues[1].toLongOrNull() ?: 0L, 0L, m.groupValues[2].toLongOrNull() ?: 0L)
       }
-      return Regex("\\d+").findAll(clean).map { it.value.toLongOrNull() ?: 0L }.toList()
+      return Regex("\\d+").findAll(value).map { it.value.toLongOrNull() ?: 0L }.toList()
     }
     val left = parts(aVer)
     val right = parts(bVer)
