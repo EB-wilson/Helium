@@ -22,6 +22,45 @@ object VersionCompareHelper {
     "build" to VERSION_POST, "bld" to VERSION_POST
   )
 
+  /**
+   * Compare GitHub release labels used by Mindustry mods.
+   * Neon's version field is major*10000 + minor*100 + patch, so 200000 = 20.0.0 and 200007 = 20.0.7;
+   * its prerelease label B20.7 is the same build (20.0.7), not 20.7.0.
+   */
+  fun compareReleaseVersion(aVer: String, bVer: String): Int {
+    val a = aVer.trim().removePrefix("v").removePrefix("V")
+    val b = bVer.trim().removePrefix("v").removePrefix("V")
+    return if (isNeonReleaseLabel(a) || isNeonReleaseLabel(b)) compareNeonRelease(a, b)
+    else tryCompareVersion(aVer, bVer)
+  }
+
+  /**Neon's mod version is a 5+ digit numeric code, or a prerelease label like B20.7.*/
+  private fun isNeonReleaseLabel(value: String): Boolean =
+    (value.length >= 5 && value.all { it.isDigit() }) ||
+      Regex("^[Bb]\\d+\\.\\d+$").matches(value)
+
+  private fun compareNeonRelease(aVer: String, bVer: String): Int {
+    fun parts(value: String): List<Long> {
+      if (value.isNotEmpty() && value.all { it.isDigit() } && value.length >= 5) {
+        value.toLongOrNull()?.let { n ->
+          return listOf(n / 10000, (n / 100) % 100, n % 100)
+        }
+      }
+      Regex("^[Bb](\\d+)\\.(\\d+)$").matchEntire(value)?.let { m ->
+        return listOf(m.groupValues[1].toLongOrNull() ?: 0L, 0L, m.groupValues[2].toLongOrNull() ?: 0L)
+      }
+      return Regex("\\d+").findAll(value).map { it.value.toLongOrNull() ?: 0L }.toList()
+    }
+    val left = parts(aVer)
+    val right = parts(bVer)
+    for (i in 0 until maxOf(left.size, right.size)) {
+      val l = left.getOrElse(i) { 0L }
+      val r = right.getOrElse(i) { 0L }
+      if (l != r) return l.compareTo(r)
+    }
+    return 0
+  }
+
   fun tryCompareVersion(aVer: String, bVer: String): Int {
     val (aCore, aTag, aBuild) = splitVersion(aVer)
     val (bCore, bTag, bBuild) = splitVersion(bVer)
