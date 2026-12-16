@@ -4,8 +4,6 @@ import arc.Core
 import arc.func.Cons
 import arc.graphics.Color
 import arc.math.Interp
-import arc.math.geom.Rect
-import arc.scene.Group
 import arc.scene.event.Touchable
 import arc.scene.style.Drawable
 import arc.scene.ui.Dialog
@@ -29,6 +27,7 @@ import helium.addEventBlocker
 import helium.set
 import helium.ui.ButtonEntry
 import helium.ui.HeAssets
+import helium.ui.elements.CullTable
 import helium.ui.UIUtils
 import helium.ui.UIUtils.line
 import helium.GithubAPI.LoginState.*
@@ -89,13 +88,27 @@ class HeModsBrowser: BaseDialog(Core.bundle["mods.browser"]) {
     private set
 
   private var search = ""
+  private var lastWidth = -1
+  private var lastPortrait = false
   private var orderDate = false
   private var reverse = false
   private var hideInvalid = true
 
   init {
-    shown(::rebuild)
-    resized(::rebuild)
+    shown {
+      lastWidth = Core.graphics.width
+      lastPortrait = Core.graphics.isPortrait
+      rebuild()
+    }
+    resized {
+      val width = Core.graphics.width
+      val portrait = Core.graphics.isPortrait
+      if (width != lastWidth || portrait != lastPortrait) {
+        lastWidth = width
+        lastPortrait = portrait
+        rebuild()
+      }
+    }
   }
 
   //Github API
@@ -1084,24 +1097,5 @@ class HeModsBrowser: BaseDialog(Core.bundle["mods.browser"]) {
     override fun description() = mod.description
   }
 
-  private class CullTable: Table{
-    constructor(background: Drawable?): super(background)
-    constructor(build: Cons<Table>): super(build)
-    constructor(background: Drawable?, build: Cons<Table>): super(background, build)
 
-    override fun drawChildren() {
-      cullingArea?.also { widgetAreaBounds ->
-        children.forEach { widget ->
-          if (widget is Group) {
-            val set = widget.cullingArea?: Rect()
-            set.set(widgetAreaBounds)
-            set.x -= widget.x
-            set.y -= widget.y
-            widget.setCullingArea(set)
-          }
-        }
-      }
-      super.drawChildren()
-    }
-  }
 }
