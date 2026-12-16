@@ -43,6 +43,9 @@ abstract class ModTab(
     return this
   }
 
+  /**内测通道切换后原地刷新该模组的更新状态，不重建整个模组页*/
+  open fun onBetaChanged() {}
+
   public override fun clone(): ModTab = buildCopy().build()
 
   protected abstract fun buildCopy(): ModTab

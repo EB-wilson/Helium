@@ -9,12 +9,14 @@ import arc.scene.actions.Actions
 import arc.scene.style.Drawable
 import arc.scene.style.TextureRegionDrawable
 import arc.scene.ui.Image
+import arc.scene.ui.CheckBox
 import arc.scene.ui.Label
 import arc.scene.ui.layout.Scl
 import arc.scene.ui.layout.Table
 import arc.struct.ObjectMap
 import arc.util.Align
 import arc.util.Http
+import helium.net.Http as NetHttp
 import arc.util.Log
 import arc.util.Scaling
 import arc.util.serialization.Jval
@@ -40,7 +42,7 @@ import helium.ui.elements.HeCollapser
 import helium.util.LOCAL_FILE
 import helium.util.ModStat
 import helium.util.UP_TO_DATE
-import helium.util.VersionCompareHelper.tryCompareVersion
+import helium.util.VersionCompareHelper.compareReleaseVersion
 import mindustry.Vars
 import mindustry.Vars.modGuideURL
 import mindustry.ctype.UnlockableContent
@@ -60,8 +62,8 @@ class HeModsDialog: AttachableDialog(
 ) {
   val browser = HeModsBrowser()
 
-  private val modTabs = ObjectMap<Mods.LoadedMod, Table>()
-  private val updateChecked = ObjectMap<Mods.LoadedMod, UpdateEntry>()
+  private val modTabs = ObjectMap<Mods.LoadedMod, ModTab>()
+  private val betaStyle: CheckBox.CheckBoxStyle by lazy { createBetaCheckStyle() }
 
   private val shouldRelaunch get() = Vars.mods.requiresReload()
   private lateinit var tipTable: Table
@@ -71,12 +73,18 @@ class HeModsDialog: AttachableDialog(
   private var searchStr = ""
   private var lastWidth = -1
   private var lastPortrait = false
+  private var networkSignalImage: Image? = null
+  private val networkProbeListener = Runnable { updateNetworkButton() }
 
   init {
     shown {
       lastWidth = Core.graphics.width
       lastPortrait = Core.graphics.isPortrait
       rebuild()
+      NetHttp.addProbeListener(networkProbeListener)
+      NetHttp.watchLatency(this)
+      NetHttp.probeAsync(force = true) { updateNetworkButton() }
+      updateNetworkButton()
     }
     // 键盘只改变高度时不重建整页；宽度或方向变化才重建。
     resized {
@@ -99,6 +107,8 @@ class HeModsDialog: AttachableDialog(
     }
 
     hidden {
+      NetHttp.removeProbeListener(networkProbeListener)
+      NetHttp.unwatchLatency(this)
       if (shouldRelaunch) {
         UIUtils.showTip(
           Core.bundle["dialog.mods.shouldRelaunch"],
@@ -108,6 +118,47 @@ class HeModsDialog: AttachableDialog(
         }
       }
     }
+  }
+
+  /**内测勾选框：选中态也用可染色的 checkOnOver，避免默认 checkOn 图块把颜色压暗*/
+  private fun createBetaCheckStyle(): CheckBox.CheckBoxStyle {
+    val base = Styles.defaultCheck
+    return CheckBox.CheckBoxStyle().also { s ->
+      s.up = base.up
+      s.down = base.down
+      s.over = base.over
+      s.checked = base.checked
+      s.checkedOver = base.checkedOver
+      s.disabled = base.disabled
+      s.pressedOffsetX = base.pressedOffsetX
+      s.pressedOffsetY = base.pressedOffsetY
+      s.unpressedOffsetX = base.unpressedOffsetX
+      s.unpressedOffsetY = base.unpressedOffsetY
+      s.checkedOffsetX = base.checkedOffsetX
+      s.checkedOffsetY = base.checkedOffsetY
+      s.font = base.font
+      s.fontColor = base.fontColor
+      s.downFontColor = base.downFontColor
+      s.overFontColor = base.overFontColor
+      s.checkedFontColor = base.checkedFontColor
+      s.checkedOverFontColor = base.checkedOverFontColor
+      s.disabledFontColor = base.disabledFontColor
+      s.checkboxOn = Tex.checkOnOver
+      s.checkboxOnOver = Tex.checkOnOver
+      s.checkboxOnDisabled = Tex.checkOnOver
+      s.checkboxOff = Tex.checkOver
+      s.checkboxOver = Tex.checkOver
+      s.checkboxOffDisabled = Tex.checkOver
+    }
+  }
+
+  private fun betaKey(mod: Mods.LoadedMod): String = "heui-beta-${mod.name}"
+
+  private fun isBeta(mod: Mods.LoadedMod): Boolean = He.global.getBool(betaKey(mod), false)
+
+  private fun setBeta(mod: Mods.LoadedMod, enabled: Boolean) {
+    He.global.put(betaKey(mod), enabled)
+    modTabs[mod]?.onBetaChanged()
   }
 
   fun rebuild(){
@@ -202,6 +253,12 @@ class HeModsDialog: AttachableDialog(
           { hide() }.height(58f).pad(6f).growX()
           but.button(Core.bundle["dialog.mods.refresh"], Icon.refresh, Styles.grayt, 46f)
           { refresh() }.height(58f).pad(6f).growX()
+          but.button({ b ->
+            b.center()
+            networkSignalImage = b.image(HeAssets.signalStack(0, 0)).size(40f).scaling(Scaling.fit).get()
+          }, Styles.grayt) {
+            NetworkDialog { updateNetworkButton() }.show()
+          }.size(58f).pad(6f).tooltip(Core.bundle["dialog.mods.network"])
         }.growX().fillY()
       }
       else {
@@ -268,6 +325,12 @@ class HeModsDialog: AttachableDialog(
             top.button(Core.bundle["mod.import.github"], Icon.download, Styles.flatBordert, 46f){
               importGithub()
             }.margin(8f)
+            top.button({ b ->
+              b.center()
+              networkSignalImage = b.image(HeAssets.signalStack(0, 0)).size(40f).scaling(Scaling.fit).get()
+            }, Styles.grayt) {
+              NetworkDialog { updateNetworkButton() }.show()
+            }.size(54f).pad(4f).tooltip(Core.bundle["dialog.mods.network"])
           }.growX().fillY().padBottom(6f)
           buttons.row()
           buttons.table { bot ->
@@ -301,6 +364,14 @@ class HeModsDialog: AttachableDialog(
     }
 
     rebuildMods()
+    updateNetworkButton()
+  }
+
+  /**底部入口的信号图标跟随当前路线（手动选中优先，自动时取最快可达）*/
+  private fun updateNetworkButton() {
+    val updateLevel = NetworkDialog.signalLevel(NetHttp.activeDetectRoute())
+    val downloadLevel = NetworkDialog.signalLevel(NetHttp.activeDownloadRoute())
+    networkSignalImage?.setDrawable(HeAssets.signalStack(updateLevel, downloadLevel))
   }
 
   private fun refresh() {
@@ -332,7 +403,7 @@ class HeModsDialog: AttachableDialog(
       }
   }
 
-  private fun buildModTab(mod: Mods.LoadedMod): Table {
+  private fun buildModTab(mod: Mods.LoadedMod): ModTab {
     modTabs[mod]?.also { return it }
 
     val tab = LoadedModTab(mod).build()
@@ -367,19 +438,34 @@ class HeModsDialog: AttachableDialog(
       else listOf()
     }
 
+    private var updateIcon: Image? = null
+    private var updateTipLabel: Label? = null
+    private var statusIconsBuilt = false
+    private var statusTable: Table? = null
+
     override fun buildCornerStatus(status: Table) {
-      var updateTip: Label? = null
-      val checkUpdate = status.image(HeAssets.loading).color(Pal.accent)
+      statusTable = status
+      updateIcon = status.image(HeAssets.loading).color(Pal.accent)
         .tooltip { t -> t.table(HeAssets.padGrayUIAlpha) { tip ->
-          updateTip = tip.add(Core.bundle["dialog.mods.checkUpdating"], Styles.outlineLabel).get()
+          updateTipLabel = tip.add(Core.bundle["dialog.mods.checkUpdating"], Styles.outlineLabel).get()
         } }.get()
 
       buildModAttrIcons(status, stat)
+      checkUpdateStatus()
+    }
+
+    private fun checkUpdateStatus() {
+      val checkUpdate = updateIcon ?: return
+      val updateTip = updateTipLabel ?: return
+      checkUpdate.drawable = HeAssets.loading
+      checkUpdate.setColor(Pal.accent)
+      checkUpdate.visible = true
+      updateTip.setText(Core.bundle["dialog.mods.checkUpdating"])
 
       checkModUpdate(mod, {
         checkUpdate.drawable = HeAssets.networkError
         checkUpdate.setColor(Color.red)
-        updateTip!!.setText(Core.bundle["dialog.mods.checkUpdateFailed"])
+        updateTip.setText(Core.bundle["dialog.mods.checkUpdateFailed"])
       }) { res ->
         ModStat.apply {
           if (res.latestMod != null && res.updateValid) stat = stat or UP_TO_DATE
@@ -390,13 +476,20 @@ class HeModsDialog: AttachableDialog(
             checkUpdate.setColor(HeAssets.lightBlue)
 
             updateEntry = res
-            updateTip!!.setText(Core.bundle.format("dialog.mods.updateValid", res.latestMod!!.version))
+            updateTip.setText(Core.bundle.format("dialog.mods.updateValid", res.latestMod!!.latestVersion))
           }
 
-          if (stat.isLocalFile()) {
-            status.image(Icon.fileSmall).scaling(Scaling.fit)
-              .color(Color.white)
-              .addTip(Core.bundle["dialog.mods.localFile"])
+          if (!statusIconsBuilt) {
+            if (stat.isLocalFile()) {
+              statusTable?.image(Icon.fileSmall)?.scaling(Scaling.fit)
+                ?.color(Color.white)
+                ?.addTip(Core.bundle["dialog.mods.localFile"])
+            }
+            if (!stat.isValid()) {
+              checkUpdate.visible = false
+              statusTable?.let { buildErrorIcons(it, stat) }
+            }
+            statusIconsBuilt = true
           }
 
           if (stat.isValid()) {
@@ -404,19 +497,20 @@ class HeModsDialog: AttachableDialog(
               if (stat.isEnabled()) {
                 checkUpdate.drawable = Icon.okSmall
                 checkUpdate.setColor(Pal.heal)
-
-                updateTip!!.setText(Core.bundle["dialog.mods.isLatest"])
+                updateTip.setText(Core.bundle["dialog.mods.isLatest"])
               }
               else checkUpdate.visible = false
             }
           }
-          else {
-            checkUpdate.visible = false
-
-            buildErrorIcons(status, stat)
-          }
+          else checkUpdate.visible = false
         }
       }
+    }
+
+    override fun onBetaChanged() {
+      stat = stat and UP_TO_DATE.inv()
+      updateEntry = null
+      checkUpdateStatus()
     }
 
     override fun buildSideButtons(buttons: Table) {
@@ -453,7 +547,13 @@ class HeModsDialog: AttachableDialog(
         ) { stat.isLocalFile() }.fill().colspan(2)
         status.row()
 
-        buildModBasicStatus(status, stat)
+        buildModBasicStatus(status, stat) {
+          val betaCheck = check(Core.bundle["dialog.mods.beta"], isBeta(mod)) { enabled ->
+            setBeta(mod, enabled)
+          }.right().pad(4f).get()
+          betaCheck.setStyle(betaStyle)
+          betaCheck.image.color.set(Pal.accent)
+        }
         buildModAttrList(status, stat)
         buildModErrList(status, stat)
       }
@@ -732,24 +832,41 @@ class HeModsDialog: AttachableDialog(
     errorHandler: Cons<Throwable>,
     callback: Cons<UpdateEntry>,
   ) {
-    val res = updateChecked.get(mod)
-    if (res != null) callback(res)
-    else {
-      getModList(
-        errHandler = { e ->
-          Log.err(e)
-          errorHandler(e)
-        }
-      ) { list ->
-        val modInfo = list[Name(mod)]
+    getModList(
+      errHandler = { e ->
+        Log.err(e)
+        errorHandler(e)
+      }
+    ) { list ->
+      val modInfo = list[Name(mod)]
 
-        if (modInfo == null) callback(UpdateEntry(mod, false, null))
-        else {
-          val isUpdate = mod.meta.version != modInfo.version
-                         && tryCompareVersion(mod.meta.version, modInfo.version) < 0
-
+      if (modInfo == null) callback(UpdateEntry(mod, false, null))
+      else {
+        fun finishCheck() {
+          val isUpdate = mod.meta.version != modInfo.latestVersion
+                         && compareReleaseVersion(mod.meta.version, modInfo.latestVersion) < 0
           if (isUpdate) callback(UpdateEntry(mod, true, modInfo))
           else callback(UpdateEntry(mod, false, modInfo))
+        }
+
+        if (isBeta(mod) && modInfo.repo != "???") {
+          ModsDialogHelper.fetchBetaRelease(modInfo.repo) { release ->
+            if (release != null) {
+              modInfo.releaseVersion = release.version
+              modInfo.releaseAssetUrl = release.url
+              modInfo.releaseSuffix = release.suffix
+            } else {
+              modInfo.releaseVersion = null
+              modInfo.releaseAssetUrl = null
+              modInfo.releaseSuffix = null
+            }
+            finishCheck()
+          }
+        } else {
+          modInfo.releaseVersion = null
+          modInfo.releaseAssetUrl = null
+          modInfo.releaseSuffix = null
+          finishCheck()
         }
       }
     }

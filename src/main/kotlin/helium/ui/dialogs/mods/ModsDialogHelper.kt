@@ -35,7 +35,7 @@ import helium.util.JAR_MOD
 import helium.util.JS_MOD
 import helium.util.ModStat
 import helium.util.UNSUPPORTED
-import helium.util.VersionCompareHelper.tryCompareVersion
+import helium.util.VersionCompareHelper.compareReleaseVersion
 import helium.util.toStoreSize
 import mindustry.Vars
 import mindustry.core.Version
@@ -174,16 +174,23 @@ object ModsDialogHelper {
     }
   }
 
-  fun buildModBasicStatus(status: Table, stat: Int) {
+  fun buildModBasicStatus(status: Table, stat: Int, extra: (Table.() -> Unit)? = null) {
     ModStat.apply {
-      when {
-        stat.isValid() && stat.isEnabled() ->
-          buildStatus(status, Icon.okSmall, Core.bundle["dialog.mods.modStatCorrect"], Pal.heal)
-        stat.isValid() ->
-          buildStatus(status, Icon.cancelSmall, Core.bundle["dialog.mods.modDisabled"], Color.crimson)
-        else ->
-          buildStatus(status, Icon.cancelSmall, Core.bundle["dialog.mods.modStatError"], Color.crimson)
+      val valid = stat.isValid()
+      val enabled = stat.isEnabled()
+      val icon = if (valid && enabled) Icon.okSmall else Icon.cancelSmall
+      val color = if (valid && enabled) Pal.heal else Color.crimson
+      val text = when {
+        valid && !enabled -> Core.bundle["dialog.mods.modDisabled"]
+        valid -> Core.bundle["dialog.mods.modStatCorrect"]
+        else -> Core.bundle["dialog.mods.modStatError"]
       }
+
+      status.image(icon).scaling(Scaling.fit).color(color).size(26f).pad(4f)
+      val label = status.add(text, 0.85f).color(color)
+      if (extra != null) label.growX()
+      extra?.invoke(status)
+      status.row()
     }
   }
 
@@ -273,6 +280,41 @@ object ModsDialogHelper {
 
   fun resetModListCache(){
     modList = null
+  }
+
+  /**查询一个模组仓库的最新 release（包含 prerelease），供每个模组单独开启内测更新*/
+  fun fetchBetaRelease(repo: String, callback: Cons<BetaRelease?>) {
+    if (repo.isBlank() || repo == "???") {
+      callback.get(null)
+      return
+    }
+    listScope.launch {
+      val result = try {
+        val json = Downloader.getString(Vars.ghApi + "/repos/" + repo + "/releases?per_page=10")
+        val releases = Jval.read(json).asArray()
+        var bestRelease: Jval? = null
+        var bestVersion = ""
+        for (release in releases) {
+          if (release.getBool("draft", false)) continue
+          val version = (release.getString("tag_name") ?: "").trim().removePrefix("v").removePrefix("V")
+          if (version.isEmpty()) continue
+          if (bestRelease == null || compareReleaseVersion(bestVersion, version) < 0) {
+            bestRelease = release
+            bestVersion = version
+          }
+        }
+        bestRelease?.let { release ->
+          val (url, suffix) = resolveAssetTarget(release)
+          BetaRelease(bestVersion, url, suffix)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        Log.err("[heui] 获取内测 release 失败: @", e.toString())
+        null
+      }
+      withContext(Dispatchers.Post) { callback.get(result) }
+    }
   }
 
   fun getModList(
@@ -455,6 +497,8 @@ object ModsDialogHelper {
   }
 }
 
+data class BetaRelease(val version: String, val url: String, val suffix: String)
+
 class ModListing {
   var repo: String = "???"
   var name: String = "???"
@@ -469,6 +513,10 @@ class ModListing {
   var hasScripts: Boolean = false
   var hasJava: Boolean = false
   var stars: Int = 0
+  var releaseVersion: String? = null
+  var releaseAssetUrl: String? = null
+  var releaseSuffix: String? = null
+  val latestVersion: String get() = releaseVersion ?: version
 
   fun checkStatus(): Int {
     var res = 0
@@ -585,9 +633,9 @@ class ModDownloadBar(
 
   private var job: Job? = null
 
-  val isCurrent: Boolean get() = loaded?.meta?.version == modInfo.version
+  val isCurrent: Boolean get() = loaded?.meta?.version == modInfo.latestVersion
   val isUpdate: Boolean get() = loaded?.let {
-    it.meta.version != modInfo.version && tryCompareVersion(it.meta.version, modInfo.version) < 0
+    it.meta.version != modInfo.latestVersion && compareReleaseVersion(it.meta.version, modInfo.latestVersion) < 0
   } == true
 
   fun start() {
@@ -690,13 +738,13 @@ class ModDownloadBar(
 
     val installed = loaded
     when {
-      installed == null -> info.add(modInfo.version)
-      installed.meta.version == modInfo.version ->
+      installed == null -> info.add(modInfo.latestVersion)
+      installed.meta.version == modInfo.latestVersion ->
         info.add("[lightgray]${installed.meta.version}  " + Core.bundle["dialog.mods.installed"])
       isUpdate ->
-        info.add("[lightgray]${installed.meta.version}  >>>  [accent]${modInfo.version}")
+        info.add("[lightgray]${installed.meta.version}  >>>  [accent]${modInfo.latestVersion}")
       else ->
-        info.add("[lightgray]${installed.meta.version}  >>>  ${modInfo.version}" + Core.bundle["dialog.mods.reinstall"])
+        info.add("[lightgray]${installed.meta.version}  >>>  ${modInfo.latestVersion}" + Core.bundle["dialog.mods.reinstall"])
     }
 
     info.row()
