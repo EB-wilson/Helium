@@ -22,6 +22,34 @@ object VersionCompareHelper {
     "build" to VERSION_POST, "bld" to VERSION_POST
   )
 
+  /**
+   * Compare GitHub release labels used by Mindustry mods.
+   * Neon's version field is major*10000 + minor*100 + patch, so 200000 = 20.0.0 and 200007 = 20.0.7;
+   * its prerelease label B20.7 is the same build (20.0.7), not 20.7.0.
+   */
+  fun compareReleaseVersion(aVer: String, bVer: String): Int {
+    fun parts(value: String): List<Long> {
+      val clean = value.trim().removePrefix("v").removePrefix("V")
+      if (clean.isNotEmpty() && clean.all { it.isDigit() } && clean.length >= 5) {
+        clean.toLongOrNull()?.let { n ->
+          return listOf(n / 10000, (n / 100) % 100, n % 100)
+        }
+      }
+      Regex("^[Bb](\\d+)\\.(\\d+)$").matchEntire(clean)?.let { m ->
+        return listOf(m.groupValues[1].toLongOrNull() ?: 0L, 0L, m.groupValues[2].toLongOrNull() ?: 0L)
+      }
+      return Regex("\\d+").findAll(clean).map { it.value.toLongOrNull() ?: 0L }.toList()
+    }
+    val left = parts(aVer)
+    val right = parts(bVer)
+    for (i in 0 until maxOf(left.size, right.size)) {
+      val l = left.getOrElse(i) { 0L }
+      val r = right.getOrElse(i) { 0L }
+      if (l != r) return l.compareTo(r)
+    }
+    return 0
+  }
+
   fun tryCompareVersion(aVer: String, bVer: String): Int {
     val (aCore, aTag, aBuild) = splitVersion(aVer)
     val (bCore, bTag, bBuild) = splitVersion(bVer)

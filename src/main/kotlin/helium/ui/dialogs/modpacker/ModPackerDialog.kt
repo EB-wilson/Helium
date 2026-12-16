@@ -60,6 +60,8 @@ class ModPackerDialog: BaseDialog(Core.bundle["dialog.modPacker.title"]) {
 
   private var optionShow = false
   private var filesShow = false
+  private var lastWidth = -1
+  private var lastPortrait = false
 
   private val selectCampaignDialog = object: PlanetDialog(){
     fun selectable(planet: Planet): Boolean {
@@ -120,9 +122,20 @@ class ModPackerDialog: BaseDialog(Core.bundle["dialog.modPacker.title"]) {
       model = PackModel()
       initModel(model)
       Vars.tmpDirectory.deleteDirectory()
+      lastWidth = Core.graphics.width
+      lastPortrait = Core.graphics.isPortrait
       rebuild()
     }
-    resized(::rebuild)
+    // 键盘只改变高度时不重建整页，避免拖慢前景的蓝图选择器。
+    resized {
+      val width = Core.graphics.width
+      val portrait = Core.graphics.isPortrait
+      if (width != lastWidth || portrait != lastPortrait) {
+        lastWidth = width
+        lastPortrait = portrait
+        rebuild()
+      }
+    }
     hidden {
       Vars.tmpDirectory.deleteDirectory()
     }

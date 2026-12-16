@@ -26,6 +26,11 @@ object HeAssets {
 
   lateinit var loading: Drawable
   lateinit var networkError: Drawable
+  lateinit var signal3: Drawable
+  lateinit var signal2: Drawable
+  lateinit var signal1: Drawable
+  lateinit var signal0: Drawable
+  private val signalStacks = arrayOfNulls<Drawable>(25)
 
   lateinit var transparent: Drawable
   lateinit var grayUI: Drawable
@@ -39,6 +44,17 @@ object HeAssets {
   lateinit var whiteEdge: StripDrawable
   lateinit var innerLight: StripDrawable
   lateinit var outerLight: StripDrawable
+
+  /**上下合并信号：top/bottom 0=未测试 1=不可达 2=慢 3=中 4=好*/
+  fun signalStack(top: Int, bottom: Int): Drawable {
+    val t = top.coerceIn(0, 4)
+    val b = bottom.coerceIn(0, 4)
+    val index = t * 5 + b
+    signalStacks[index]?.let { return it }
+    val name = "signal-stack-$t$b"
+    val drawable = runCatching { Helium.getDrawable<Drawable>(name) }.getOrNull()
+    return drawable?.also { signalStacks[index] = it } ?: Tex.whiteui
+  }
 
   fun load(){
     heIcon = Helium.getDrawable("helium")
@@ -59,6 +75,10 @@ object HeAssets {
       }
     }
     networkError = Helium.getDrawable("network-error")
+    signal3 = Helium.getDrawable("signal3")
+    signal2 = Helium.getDrawable("signal2")
+    signal1 = Helium.getDrawable("signal1")
+    signal0 = Helium.getDrawable("signal0")
 
     slotsBack = Helium.getDrawable("slots-back")
 
