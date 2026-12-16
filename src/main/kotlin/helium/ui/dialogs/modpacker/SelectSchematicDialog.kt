@@ -112,6 +112,11 @@ class SelectSchematicDialog : BaseDialog(Core.bundle["schematics"]) {
     }
   }
 
+  /**旧实现公开过 setup()，保留同名入口避免外部调用出现 NoSuchMethodError；界面已在 init 中构建，这里刷新列表。*/
+  fun setup() {
+    rebuildAll()
+  }
+
   fun show(callback: Cons<Schematic>) {
     handle = callback
     show()
